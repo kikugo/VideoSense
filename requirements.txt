@@ -1,7 +1,8 @@
 streamlit
 opencv-python-headless
 numpy
-google-genai
+# 3.x calls the v1 API by default, which does not serve gemini-embedding-2-preview.
+google-genai<3
 chromadb
 qdrant-client
 python-dotenv
