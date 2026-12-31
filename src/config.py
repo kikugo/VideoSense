@@ -31,10 +31,12 @@ class AppConfig:
     demo_mode: bool
     max_videos_per_session: int
     max_upload_mb: int
+    shared_library: bool
 
     @classmethod
     def from_env(cls) -> 'AppConfig':
         load_dotenv()
+        demo_mode = os.getenv('VIDEOSENSE_DEMO_MODE', 'false').strip().lower() in {'1', 'true', 'yes'}
 
         return cls(
             gemini_api_key=os.getenv('GEMINI_API_KEY', '').strip(),
@@ -60,7 +62,11 @@ class AppConfig:
             # Public demo guards. Indexing is memory-heavy and the hosted demo runs
             # on a shared 1 GB container, so one large upload can evict everyone.
             # These cap the blast radius; they are off for a local run.
-            demo_mode=os.getenv('VIDEOSENSE_DEMO_MODE', 'false').strip().lower() in {'1', 'true', 'yes'},
+            demo_mode=demo_mode,
             max_videos_per_session=int(os.getenv('VIDEOSENSE_MAX_VIDEOS_PER_SESSION', '3')),
             max_upload_mb=int(os.getenv('VIDEOSENSE_MAX_UPLOAD_MB', '200')),
+            # One library for everyone who opens the app. Off unless asked for, because
+            # on a public server it shows each visitor the videos of all the others.
+            shared_library=not demo_mode
+            and os.getenv('VIDEOSENSE_SHARED_LIBRARY', 'false').strip().lower() in {'1', 'true', 'yes'},
         )

@@ -11,7 +11,7 @@ from src.app_state import demo_rejection_reason, ensure_defaults, set_playback_t
 from src.audio import transcribe_video
 from src.config import AppConfig
 from src.embeddings import GeminiEmbedder
-from src.index_store import HybridIndexStore, InMemoryIndexStore
+from src.index_store import HybridIndexStore, IndexStore, InMemoryIndexStore
 from src.store_factory import build_persistent_store
 from src.library import load_catalog, persist_video_bytes, save_catalog, upsert_video_metadata
 from src.models import VideoMetadata, match_strength
@@ -25,7 +25,12 @@ from src.video_processing import (
 )
 
 
-def _get_runtime() -> tuple[AppConfig, GeminiEmbedder, HybridIndexStore]:
+def _get_runtime() -> tuple[AppConfig, GeminiEmbedder, IndexStore, IndexStore]:
+    """Config, embedder, the store for this visitor's videos and the one for the sample.
+
+    The persistent backend is a single index behind every session, so by default only
+    the bundled sample goes there. Uploads and searches use this session's memory.
+    """
     if 'runtime' in st.session_state:
         return st.session_state['runtime']
 
@@ -36,9 +41,10 @@ def _get_runtime() -> tuple[AppConfig, GeminiEmbedder, HybridIndexStore]:
     memory_store = InMemoryIndexStore()
     persistent_store = build_persistent_store(config)
 
-    store = HybridIndexStore(memory_store=memory_store, persistent_store=persistent_store)
-    st.session_state['runtime'] = (config, embedder, store)
-    return config, embedder, store
+    sample_store = HybridIndexStore(memory_store=memory_store, persistent_store=persistent_store)
+    visitor_store = sample_store if config.shared_library else memory_store
+    st.session_state['runtime'] = (config, embedder, visitor_store, sample_store)
+    return st.session_state['runtime']
 
 
 def _ensure_session_defaults() -> None:
@@ -82,7 +88,7 @@ def main() -> None:
     _ensure_session_defaults()
 
     try:
-        config, embedder, store = _get_runtime()
+        config, embedder, visitor_store, sample_store = _get_runtime()
     except ValueError as exc:
         st.error(str(exc))
         st.info('Set GEMINI_API_KEY in your local environment or .env file, then restart the app.')
@@ -90,7 +96,8 @@ def main() -> None:
 
     library_root = Path('.videosense')
     catalog_path = library_root / 'library.json'
-    catalog = load_catalog(catalog_path)
+    # library.json is on the server's disk, where every session would read it.
+    catalog = load_catalog(catalog_path) if config.shared_library else st.session_state.setdefault('catalog', {})
     for metadata in catalog.values():
         st.session_state['video_name_by_id'][metadata.video_id] = metadata.name
         st.session_state['video_path_by_id'][metadata.video_id] = metadata.path
@@ -108,13 +115,19 @@ def main() -> None:
         accept_multiple_files=True,
     )
 
-    def index_one_video(video_bytes: bytes, name: str, enforce_demo_caps: bool = True) -> None:
+    def remember(metadata: VideoMetadata) -> None:
+        upsert_video_metadata(catalog, metadata)
+        if config.shared_library:
+            save_catalog(catalog_path, catalog)
+
+    def index_one_video(video_bytes: bytes, name: str, is_sample: bool = False) -> None:
         """Persist, index and register a single video.
 
         Shared by the uploader and the bundled sample so the sample exercises the
         real pipeline rather than a parallel shortcut that could rot unnoticed.
         """
-        if config.demo_mode and enforce_demo_caps:
+        store = sample_store if is_sample else visitor_store
+        if config.demo_mode and not is_sample:
             rejection = demo_rejection_reason(
                 indexed_count=len(st.session_state['video_name_by_id']),
                 upload_bytes=len(video_bytes),
@@ -144,12 +157,11 @@ def main() -> None:
         # was indexed by an earlier visitor costs nothing to bring back.
         cached = store.load(video_id)
         if cached:
+            if not config.shared_library:
+                # Searches only read this session's memory, so bring the transcript there too.
+                store.load_transcripts(video_id)
             if video_id not in catalog:
-                upsert_video_metadata(
-                    catalog,
-                    _video_metadata(video_id=video_id, name=name, path=video_path, frames=[], chunks=[]),
-                )
-                save_catalog(catalog_path, catalog)
+                remember(_video_metadata(video_id=video_id, name=name, path=video_path, frames=[], chunks=[]))
             st.info(f'Reused the existing index for {name}.')
             return
 
@@ -207,9 +219,7 @@ def main() -> None:
             except Exception as exc:
                 st.warning(f'{name}: transcript indexing skipped ({exc})')
 
-        metadata = _video_metadata(video_id=video_id, name=name, path=video_path, frames=indexed, chunks=chunks)
-        upsert_video_metadata(catalog, metadata)
-        save_catalog(catalog_path, catalog)
+        remember(_video_metadata(video_id=video_id, name=name, path=video_path, frames=indexed, chunks=chunks))
 
     if uploaded_files and st.button('Index videos', type='primary'):
         for uploaded in uploaded_files:
@@ -228,7 +238,7 @@ def main() -> None:
             index_one_video(
                 sample_path.read_bytes(),
                 sample['display_name'],
-                enforce_demo_caps=False,
+                is_sample=True,
             )
             st.rerun()
 
@@ -252,7 +262,7 @@ def main() -> None:
             results = asyncio.run(
                 search_library(
                     query=query.strip(),
-                    store=store,
+                    store=visitor_store,
                     embed_text_fn=embedder.embed_text,
                     top_k=top_k,
                     config=config,

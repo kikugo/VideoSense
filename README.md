@@ -93,6 +93,9 @@ it at this repo (`main`, main file `app.py`) and pick **Python 3.12** under
 - At minimum set `GEMINI_API_KEY`. For the persistent vector backend, also set
   `VIDEOSENSE_QDRANT_URL` and `VIDEOSENSE_QDRANT_API_KEY`; without them the app
   falls back to Chroma/in-memory automatically.
+- Visitors only see and search their own uploads, which are indexed in that session's
+  memory. The bundled sample is the only video saved to the persistent backend. Uploaded
+  files are written to the server's disk and are not deleted when the session ends.
 
 ## Vector backends
 
@@ -106,6 +109,11 @@ unchanged:
 - **qdrant**: Qdrant, local or cloud (set `VIDEOSENSE_QDRANT_URL`, plus `VIDEOSENSE_QDRANT_API_KEY` for Qdrant Cloud).
 - **auto** (default): Qdrant when a URL is set and reachable, otherwise Chroma (if persistence is on), otherwise in-memory.
 
+By default only the bundled sample is saved to these backends. On a private install, set
+`VIDEOSENSE_SHARED_LIBRARY=true` to save your own videos too and open them again in a new
+session. Everyone who can open the app then sees the same library, so demo mode ignores
+this setting.
+
 If Qdrant is configured but unreachable (e.g. a suspended free-tier cluster),
 the app **falls back** to Chroma/in-memory via a startup health check, so it
 never hard-fails.
@@ -117,6 +125,7 @@ docker compose up -d qdrant
 # then in .env:
 #   VIDEOSENSE_VECTOR_BACKEND=qdrant
 #   VIDEOSENSE_QDRANT_URL=http://localhost:6333
+#   VIDEOSENSE_SHARED_LIBRARY=true
 ```
 
 ### Qdrant Cloud (free tier)
@@ -137,7 +146,7 @@ VideoSense stores indexed app data under `.videosense/`:
 
 - `.videosense/videos/` for durable uploaded video files
 - `.videosense/audio/` for extracted audio
-- `.videosense/library.json` for indexed video metadata
+- `.videosense/library.json` for indexed video metadata, with `VIDEOSENSE_SHARED_LIBRARY=true`
 - `.videosense/chroma/` when the ChromaDB backend is enabled
 - `.videosense/qdrant/` when running local Qdrant via docker compose
 
